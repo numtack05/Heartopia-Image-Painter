@@ -11,7 +11,10 @@ This app uses on-screen overlays for picking points/areas and uses mouse automat
 ## Features
 
 - Import any image and resize it to a preset grid
+- Browse a local image folder with a live preview
+- Adjust brightness, contrast, saturation, and sharpness before painting
 - On-screen **canvas area selection** with translucent preview
+- Automatic detection of the visible blank Heartopia canvas
 - Guided **palette setup wizard** (captures button positions and samples their RGB)
 - Adjustable **timing / reliability** controls (useful if clicks don’t register)
 - Optional **bucket-fill most-used color** speed boost (requires capturing Paint tool + Bucket tool button positions)
@@ -74,8 +77,13 @@ From the repo folder:
 3. Choose a **Canvas preset**.
 	- If you choose **T-Shirt**, also choose a **Part** (Front/Back/Sleeves).
 4. Click **Import image…** and pick an image.
-5. Click **Select canvas area…** and drag a rectangle over the in-game canvas.
-	- You’ll see a translucent preview to help align it.
+   - Or use the **Images** tab to open a folder, browse its images, preview the result, and adjust brightness/contrast/saturation/sharpness. These effects are applied before the image is resized to the canvas grid.
+5. Click **Detect canvas area** to select the visible blank canvas automatically.
+
+	- Keep the Heartopia drawing screen visible and unobstructed. Detection uses the selected preset's aspect ratio and works best before the canvas has been painted.
+	- If it cannot find the canvas, click **Select canvas area…** and drag a rectangle over it instead.
+
+	- With manual selection, you’ll see a translucent preview to help align it.
 	- Scroll the mouse wheel to enable/adjust a small zoom window near your cursor for precise alignment.
 6. Set up your palette (one time per palette layout):
 	- Click **Setup new color…** and follow the prompts.

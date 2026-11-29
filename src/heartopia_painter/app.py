@@ -6,11 +6,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional, Tuple
 
+from PIL import Image
 from PySide6 import QtCore, QtGui, QtWidgets
 
+from .canvas_detection import detect_canvas
 from .screen import get_screen_pixel_rgb
 from .config import AppConfig, MainColor, ShadeButton, default_config_path, load_config, save_config
-from .image_processing import PixelGrid, load_and_resize_to_grid
+from .image_processing import PixelGrid, load_and_resize_to_grid, load_prepared_image
 from .overlay import Marker, MarkersOverlay, PointResult, PointSelectOverlay, RectResult, RectSelectOverlay, StatusOverlay
 from .paint import PainterOptions, erase_canvas, paint_grid
 
@@ -21,6 +23,79 @@ NINE_SIXTEEN_PRESET_NAME = "9:16"
 FOUR_THREE_PRESET_NAME = "4:3"
 THREE_FOUR_PRESET_NAME = "3:4"
 TSHIRT_PRESET_NAME = "T-Shirt"
+
+
+SPANISH_UI = {
+    "Heartopia Image Painter": "Pintor de imágenes para Heartopia",
+    "Ready": "Listo",
+    "Main": "Principal",
+    "Images": "Imágenes",
+    "Settings": "Configuración",
+    "Color configuration": "Configuración de colores",
+    "Timing / reliability": "Velocidad / fiabilidad",
+    "Language:": "Idioma:",
+    "Import image…": "Importar imagen…",
+    "No image loaded": "No hay imagen cargada",
+    "Canvas preset:": "Formato del lienzo:",
+    "Precision:": "Precisión:",
+    "Part:": "Parte:",
+    "Select canvas area…": "Seleccionar área del lienzo…",
+    "Detect canvas area": "Detectar área del lienzo",
+    "Automatically detect the visible blank Heartopia canvas": "Detecta automáticamente el lienzo vacío visible de Heartopia",
+    "Canvas: not selected": "Lienzo: no seleccionado",
+    "Palette buttons: not set": "Botones de paleta: sin configurar",
+    "Set shades-panel button": "Configurar botón del panel de tonos",
+    "Set back button": "Configurar botón de volver",
+    "Show main-color overlay": "Mostrar posiciones de colores principales",
+    "Set paint tool button": "Configurar botón de pintar",
+    "Set bucket tool button": "Configurar botón de cubeta",
+    "Set eraser tool button": "Configurar botón de borrador",
+    "Set eraser thickness + button": "Configurar botón de grosor +",
+    "Setup new color…": "Configurar nuevo color…",
+    "Remove selected": "Eliminar seleccionado",
+    "Fix colors: swap R/B": "Corregir colores: intercambiar R/B",
+    "Tip: Move mouse to top-left to abort painting (PyAutoGUI failsafe).": "Consejo: mueve el mouse a la esquina superior izquierda para detener el pintado.",
+    "Stroke neighbors (rapid clicks)": "Pintar vecinos seguidos (clics rápidos)",
+    "Verify (repaint misses)": "Verificar (repintar píxeles omitidos)",
+    "Verify while painting (lag)": "Verificar mientras pinta (más lento)",
+    "Auto-recover verify loops (skip stuck verify)": "Recuperar verificaciones bloqueadas automáticamente",
+    "Show in-game status overlay": "Mostrar estado dentro del juego",
+    "Mouse move duration:": "Duración del movimiento del mouse:",
+    "Mouse down hold:": "Duración del clic:",
+    "After each click delay:": "Espera después de cada clic:",
+    "After opening shades panel:": "Espera al abrir el panel de tonos:",
+    "After selecting shade:": "Espera después de elegir tono:",
+    "Row delay:": "Espera entre filas:",
+    "Stroke step delay:": "Espera entre clics rápidos:",
+    "After stroke delay:": "Espera después de la serie:",
+    "Verify tolerance:": "Tolerancia de verificación:",
+    "Verify max passes:": "Máximo de pasadas de verificación:",
+    "Verify lag:": "Retraso de verificación:",
+    "Paint": "Pintar",
+    "Method:": "Método:",
+    "Paint by Row": "Pintar por filas",
+    "Paint by Color": "Pintar por color",
+    "Bucket-fill most-used color first": "Rellenar primero el color más usado con cubeta",
+    "Bucket-fill large regions (outline first)": "Rellenar regiones grandes con cubeta (primero contorno)",
+    "Threshold:": "Umbral:",
+    "Paint now": "Pintar ahora",
+    "Resume": "Reanudar",
+    "Erase canvas": "Borrar lienzo",
+    "Stop": "Detener",
+    "Open image folder…": "Abrir carpeta de imágenes…",
+    "Refresh": "Actualizar",
+    "No folder selected": "No se ha seleccionado una carpeta",
+    "Image adjustments": "Ajustes de imagen",
+    "Brightness:": "Brillo:",
+    "Contrast:": "Contraste:",
+    "Saturation:": "Saturación:",
+    "Sharpness:": "Nitidez:",
+    "Reset adjustments": "Restablecer ajustes",
+    "Select an image from the gallery or import one from the Main tab.": "Selecciona una imagen de la galería o impórtala desde la pestaña Principal.",
+    " passes": " pasadas",
+    " cells": " celdas",
+    " min cells": " mín. celdas",
+}
 
 ONE_TO_ONE_PRECISIONS: dict[str, Tuple[int, int]] = {
     "Small": (30, 30),
@@ -100,12 +175,11 @@ class WorkerSignals(QtCore.QObject):
 class MainWindow(QtWidgets.QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("Heartopia Image Painter")
-
-        self.statusBar().showMessage("Ready")
 
         self._config_path = default_config_path()
         self._cfg = load_config(self._config_path)
+        self.setWindowTitle(self._tr("Heartopia Image Painter"))
+        self.statusBar().showMessage(self._tr("Ready"))
 
         self._loaded: Optional[LoadedImage] = None
         self._canvas_rect: Optional[Tuple[int, int, int, int]] = None
@@ -132,6 +206,14 @@ class MainWindow(QtWidgets.QMainWindow):
         self._build_ui()
         self._apply_persisted_state()
         self._refresh_config_view()
+        self._update_effect_value_labels()
+        self._refresh_gallery()
+
+    def _tr(self, text: str) -> str:
+        """Translate fixed UI text while retaining English as an option."""
+        if getattr(self._cfg, "ui_language", "es") == "es":
+            return SPANISH_UI.get(text, text)
+        return text
 
     def _ensure_status_overlay(self) -> StatusOverlay:
         if self._status_overlay is None:
@@ -251,30 +333,112 @@ class MainWindow(QtWidgets.QMainWindow):
             self._esc_listener = None
 
     def _build_ui(self):
+        tr = self._tr
         root = QtWidgets.QWidget()
         self.setCentralWidget(root)
         layout = QtWidgets.QVBoxLayout(root)
+
+        language_row = QtWidgets.QHBoxLayout()
+        language_row.addWidget(QtWidgets.QLabel(tr("Language:")))
+        self.cbo_language = QtWidgets.QComboBox()
+        self.cbo_language.addItem("Español", "es")
+        self.cbo_language.addItem("English", "en")
+        self.cbo_language.setCurrentIndex(0 if self._cfg.ui_language == "es" else 1)
+        language_row.addWidget(self.cbo_language)
+        language_row.addStretch(1)
+        layout.addLayout(language_row)
 
         tabs = QtWidgets.QTabWidget()
         layout.addWidget(tabs)
 
         tab_main = QtWidgets.QWidget()
-        tab_main_layout = QtWidgets.QVBoxLayout(tab_main)
+        tab_main_root_layout = QtWidgets.QVBoxLayout(tab_main)
+        tab_main_root_layout.setContentsMargins(0, 0, 0, 0)
+        main_scroll = QtWidgets.QScrollArea()
+        main_scroll.setWidgetResizable(True)
+        main_page = QtWidgets.QWidget()
+        tab_main_layout = QtWidgets.QVBoxLayout(main_page)
+        main_scroll.setWidget(main_page)
+        tab_main_root_layout.addWidget(main_scroll)
 
-        tab_cfg = QtWidgets.QWidget()
-        tab_cfg_layout = QtWidgets.QVBoxLayout(tab_cfg)
+        tab_settings = QtWidgets.QWidget()
+        tab_settings_layout = QtWidgets.QVBoxLayout(tab_settings)
+        tab_settings_layout.setContentsMargins(0, 0, 0, 0)
+        settings_scroll = QtWidgets.QScrollArea()
+        settings_scroll.setWidgetResizable(True)
+        settings_page = QtWidgets.QWidget()
+        settings_layout = QtWidgets.QVBoxLayout(settings_page)
+        settings_scroll.setWidget(settings_page)
+        tab_settings_layout.addWidget(settings_scroll)
 
-        tab_timing = QtWidgets.QWidget()
-        tab_timing_layout = QtWidgets.QVBoxLayout(tab_timing)
+        tabs.addTab(tab_main, tr("Main"))
+        tabs.addTab(tab_settings, tr("Settings"))
 
-        tabs.addTab(tab_main, "Main")
-        tabs.addTab(tab_cfg, "Color configuration")
-        tabs.addTab(tab_timing, "Timing / reliability")
+        # Image gallery and non-destructive effects.
+        gallery_group = QtWidgets.QGroupBox(tr("Images"))
+        gallery_layout = QtWidgets.QVBoxLayout(gallery_group)
+        gallery_actions = QtWidgets.QHBoxLayout()
+        self.btn_open_gallery = QtWidgets.QPushButton(tr("Open image folder…"))
+        self.btn_refresh_gallery = QtWidgets.QPushButton(tr("Refresh"))
+        self.lbl_gallery_folder = QtWidgets.QLabel(tr("No folder selected"))
+        self.lbl_gallery_folder.setTextInteractionFlags(QtCore.Qt.TextInteractionFlag.TextSelectableByMouse)
+        gallery_actions.addWidget(self.btn_open_gallery)
+        gallery_actions.addWidget(self.btn_refresh_gallery)
+        gallery_actions.addWidget(self.lbl_gallery_folder, 1)
+        gallery_layout.addLayout(gallery_actions)
+
+        gallery_content = QtWidgets.QHBoxLayout()
+        self.lst_gallery = QtWidgets.QListWidget()
+        self.lst_gallery.setFixedWidth(200)
+        self.lst_gallery.setFixedHeight(240)
+        gallery_content.addWidget(self.lst_gallery, 1)
+        self.lbl_image_preview = QtWidgets.QLabel(tr("Select an image from the gallery or import one from the Main tab."))
+        self.lbl_image_preview.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
+        self.lbl_image_preview.setWordWrap(True)
+        self.lbl_image_preview.setFixedSize(330, 240)
+        self.lbl_image_preview.setStyleSheet("QLabel { background: #202020; color: #dddddd; border: 1px solid #555; }")
+        gallery_content.addWidget(self.lbl_image_preview)
+
+        effects = QtWidgets.QGroupBox(tr("Image adjustments"))
+        effects_layout = QtWidgets.QGridLayout(effects)
+
+        def effect_slider(value: int):
+            slider = QtWidgets.QSlider(QtCore.Qt.Orientation.Horizontal)
+            slider.setRange(0, 200)
+            slider.setValue(value)
+            slider.setTickInterval(25)
+            return slider
+
+        self.spin_brightness = effect_slider(self._cfg.image_brightness)
+        self.spin_contrast = effect_slider(self._cfg.image_contrast)
+        self.spin_saturation = effect_slider(self._cfg.image_saturation)
+        self.spin_sharpness = effect_slider(self._cfg.image_sharpness)
+        self.lbl_brightness_value = QtWidgets.QLabel()
+        self.lbl_contrast_value = QtWidgets.QLabel()
+        self.lbl_saturation_value = QtWidgets.QLabel()
+        self.lbl_sharpness_value = QtWidgets.QLabel()
+        for row, (label, slider, value_label) in enumerate([
+            (tr("Brightness:"), self.spin_brightness, self.lbl_brightness_value),
+            (tr("Contrast:"), self.spin_contrast, self.lbl_contrast_value),
+            (tr("Saturation:"), self.spin_saturation, self.lbl_saturation_value),
+            (tr("Sharpness:"), self.spin_sharpness, self.lbl_sharpness_value),
+        ]):
+            effects_layout.addWidget(QtWidgets.QLabel(label), row, 0)
+            effects_layout.addWidget(slider, row, 1)
+            effects_layout.addWidget(value_label, row, 2)
+        self.btn_reset_image_effects = QtWidgets.QPushButton(tr("Reset adjustments"))
+        effects_layout.addWidget(self.btn_reset_image_effects, 4, 1)
+        effects.setFixedWidth(220)
+        effects.setFixedHeight(240)
+        gallery_content.addWidget(effects)
+        gallery_content.addStretch(1)
+        gallery_layout.addLayout(gallery_content)
+        tab_main_layout.addWidget(gallery_group)
 
         # Image load
         row1 = QtWidgets.QHBoxLayout()
-        self.btn_load = QtWidgets.QPushButton("Import image…")
-        self.lbl_image = QtWidgets.QLabel("No image loaded")
+        self.btn_load = QtWidgets.QPushButton(tr("Import image…"))
+        self.lbl_image = QtWidgets.QLabel(tr("No image loaded"))
         self.lbl_image.setTextInteractionFlags(QtCore.Qt.TextInteractionFlag.TextSelectableByMouse)
         row1.addWidget(self.btn_load)
         row1.addWidget(self.lbl_image, 1)
@@ -282,65 +446,68 @@ class MainWindow(QtWidgets.QMainWindow):
 
         # Preset / Precision / Part
         row2 = QtWidgets.QHBoxLayout()
-        row2.addWidget(QtWidgets.QLabel("Canvas preset:"))
+        row2.addWidget(QtWidgets.QLabel(tr("Canvas preset:")))
         self.cbo_preset = QtWidgets.QComboBox()
         self.cbo_preset.addItems([ONE_TO_ONE_PRESET_NAME, SIXTEEN_NINE_PRESET_NAME, NINE_SIXTEEN_PRESET_NAME, FOUR_THREE_PRESET_NAME, THREE_FOUR_PRESET_NAME, TSHIRT_PRESET_NAME])
         row2.addWidget(self.cbo_preset, 1)
 
-        self.lbl_precision = QtWidgets.QLabel("Precision:")
+        self.lbl_precision = QtWidgets.QLabel(tr("Precision:"))
         self.cbo_precision = QtWidgets.QComboBox()
         self.cbo_precision.addItems(list(ONE_TO_ONE_PRECISIONS.keys()))
         row2.addWidget(self.lbl_precision)
         row2.addWidget(self.cbo_precision)
 
-        self.lbl_part = QtWidgets.QLabel("Part:")
+        self.lbl_part = QtWidgets.QLabel(tr("Part:"))
         self.cbo_part = QtWidgets.QComboBox()
         self.cbo_part.addItems(list(TSHIRT_PARTS.keys()))
         row2.addWidget(self.lbl_part)
         row2.addWidget(self.cbo_part)
 
-        self.btn_select_canvas = QtWidgets.QPushButton("Select canvas area…")
+        self.btn_select_canvas = QtWidgets.QPushButton(tr("Select canvas area…"))
         row2.addWidget(self.btn_select_canvas)
+        self.btn_detect_canvas = QtWidgets.QPushButton(tr("Detect canvas area"))
+        self.btn_detect_canvas.setToolTip(tr("Automatically detect the visible blank Heartopia canvas"))
+        row2.addWidget(self.btn_detect_canvas)
         tab_main_layout.addLayout(row2)
 
-        self.lbl_canvas = QtWidgets.QLabel("Canvas: not selected")
+        self.lbl_canvas = QtWidgets.QLabel(tr("Canvas: not selected"))
         tab_main_layout.addWidget(self.lbl_canvas)
 
-        self.lbl_global_buttons = QtWidgets.QLabel("Palette buttons: not set")
+        self.lbl_global_buttons = QtWidgets.QLabel(tr("Palette buttons: not set"))
         self.lbl_global_buttons.setWordWrap(True)
         tab_main_layout.addWidget(self.lbl_global_buttons)
 
         # Config
-        cfg_group = QtWidgets.QGroupBox("Color configuration")
+        cfg_group = QtWidgets.QGroupBox(tr("Color configuration"))
         cfg_layout = QtWidgets.QVBoxLayout(cfg_group)
 
         row_cfg1 = QtWidgets.QHBoxLayout()
-        self.btn_set_shades_button = QtWidgets.QPushButton("Set shades-panel button")
-        self.btn_set_back_button = QtWidgets.QPushButton("Set back button")
-        self.btn_show_main_overlay = QtWidgets.QPushButton("Show main-color overlay")
+        self.btn_set_shades_button = QtWidgets.QPushButton(tr("Set shades-panel button"))
+        self.btn_set_back_button = QtWidgets.QPushButton(tr("Set back button"))
+        self.btn_show_main_overlay = QtWidgets.QPushButton(tr("Show main-color overlay"))
         row_cfg1.addWidget(self.btn_set_shades_button)
         row_cfg1.addWidget(self.btn_set_back_button)
         row_cfg1.addWidget(self.btn_show_main_overlay)
         cfg_layout.addLayout(row_cfg1)
 
         row_cfg_tools = QtWidgets.QHBoxLayout()
-        self.btn_set_paint_tool = QtWidgets.QPushButton("Set paint tool button")
-        self.btn_set_bucket_tool = QtWidgets.QPushButton("Set bucket tool button")
+        self.btn_set_paint_tool = QtWidgets.QPushButton(tr("Set paint tool button"))
+        self.btn_set_bucket_tool = QtWidgets.QPushButton(tr("Set bucket tool button"))
         row_cfg_tools.addWidget(self.btn_set_paint_tool)
         row_cfg_tools.addWidget(self.btn_set_bucket_tool)
         cfg_layout.addLayout(row_cfg_tools)
 
         row_cfg_tools2 = QtWidgets.QHBoxLayout()
-        self.btn_set_eraser_tool = QtWidgets.QPushButton("Set eraser tool button")
-        self.btn_set_eraser_thick_up = QtWidgets.QPushButton("Set eraser thickness + button")
+        self.btn_set_eraser_tool = QtWidgets.QPushButton(tr("Set eraser tool button"))
+        self.btn_set_eraser_thick_up = QtWidgets.QPushButton(tr("Set eraser thickness + button"))
         row_cfg_tools2.addWidget(self.btn_set_eraser_tool)
         row_cfg_tools2.addWidget(self.btn_set_eraser_thick_up)
         cfg_layout.addLayout(row_cfg_tools2)
 
         row_cfg2 = QtWidgets.QHBoxLayout()
-        self.btn_add_color = QtWidgets.QPushButton("Setup new color…")
-        self.btn_remove_color = QtWidgets.QPushButton("Remove selected")
-        self.btn_fix_swap_rb = QtWidgets.QPushButton("Fix colors: swap R/B")
+        self.btn_add_color = QtWidgets.QPushButton(tr("Setup new color…"))
+        self.btn_remove_color = QtWidgets.QPushButton(tr("Remove selected"))
+        self.btn_fix_swap_rb = QtWidgets.QPushButton(tr("Fix colors: swap R/B"))
         row_cfg2.addWidget(self.btn_add_color)
         row_cfg2.addWidget(self.btn_remove_color)
         row_cfg2.addWidget(self.btn_fix_swap_rb)
@@ -350,17 +517,15 @@ class MainWindow(QtWidgets.QMainWindow):
         cfg_layout.addWidget(self.lst_colors)
 
         self.lbl_cfg_hint = QtWidgets.QLabel(
-            "Tip: Move mouse to top-left to abort painting (PyAutoGUI failsafe)."
+            tr("Tip: Move mouse to top-left to abort painting (PyAutoGUI failsafe).")
         )
         self.lbl_cfg_hint.setWordWrap(True)
         cfg_layout.addWidget(self.lbl_cfg_hint)
 
-        tab_cfg_layout.addWidget(cfg_group)
-
-        tab_cfg_layout.addStretch(1)
+        settings_layout.addWidget(cfg_group)
 
         # Timing / reliability (tab)
-        timing = QtWidgets.QGroupBox("Timing / reliability")
+        timing = QtWidgets.QGroupBox(tr("Timing / reliability"))
         tlay = QtWidgets.QGridLayout(timing)
 
         def ms_spin(min_ms: int, max_ms: int, step_ms: int):
@@ -377,11 +542,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self.spin_shade = ms_spin(0, 2000, 10)
         self.spin_row = ms_spin(0, 5000, 10)
 
-        self.chk_drag = QtWidgets.QCheckBox("Stroke neighbors (rapid clicks)")
+        self.chk_drag = QtWidgets.QCheckBox(tr("Stroke neighbors (rapid clicks)"))
         self.spin_drag_step = ms_spin(0, 200, 1)
         self.spin_after_drag = ms_spin(0, 2000, 10)
 
-        self.chk_verify = QtWidgets.QCheckBox("Verify (repaint misses)")
+        self.chk_verify = QtWidgets.QCheckBox(tr("Verify (repaint misses)"))
         self.spin_verify_tol = QtWidgets.QSpinBox()
         self.spin_verify_tol.setRange(0, 255)
         self.spin_verify_tol.setSingleStep(1)
@@ -389,97 +554,96 @@ class MainWindow(QtWidgets.QMainWindow):
         self.spin_verify_passes = QtWidgets.QSpinBox()
         self.spin_verify_passes.setRange(1, 50)
         self.spin_verify_passes.setSingleStep(1)
-        self.spin_verify_passes.setSuffix(" passes")
+        self.spin_verify_passes.setSuffix(tr(" passes"))
 
-        self.chk_verify_streaming = QtWidgets.QCheckBox("Verify while painting (lag)")
+        self.chk_verify_streaming = QtWidgets.QCheckBox(tr("Verify while painting (lag)"))
         self.spin_verify_lag = QtWidgets.QSpinBox()
         self.spin_verify_lag.setRange(0, 500)
         self.spin_verify_lag.setSingleStep(1)
-        self.spin_verify_lag.setSuffix(" cells")
+        self.spin_verify_lag.setSuffix(tr(" cells"))
 
-        self.chk_verify_auto_recover = QtWidgets.QCheckBox("Auto-recover verify loops (skip stuck verify)")
+        self.chk_verify_auto_recover = QtWidgets.QCheckBox(tr("Auto-recover verify loops (skip stuck verify)"))
 
-        self.chk_status_overlay = QtWidgets.QCheckBox("Show in-game status overlay")
+        self.chk_status_overlay = QtWidgets.QCheckBox(tr("Show in-game status overlay"))
 
-        tlay.addWidget(QtWidgets.QLabel("Mouse move duration:"), 0, 0)
+        tlay.addWidget(QtWidgets.QLabel(tr("Mouse move duration:")), 0, 0)
         tlay.addWidget(self.spin_move, 0, 1)
-        tlay.addWidget(QtWidgets.QLabel("Mouse down hold:"), 1, 0)
+        tlay.addWidget(QtWidgets.QLabel(tr("Mouse down hold:")), 1, 0)
         tlay.addWidget(self.spin_down, 1, 1)
-        tlay.addWidget(QtWidgets.QLabel("After each click delay:"), 2, 0)
+        tlay.addWidget(QtWidgets.QLabel(tr("After each click delay:")), 2, 0)
         tlay.addWidget(self.spin_after, 2, 1)
-        tlay.addWidget(QtWidgets.QLabel("After opening shades panel:"), 0, 2)
+        tlay.addWidget(QtWidgets.QLabel(tr("After opening shades panel:")), 0, 2)
         tlay.addWidget(self.spin_panel, 0, 3)
-        tlay.addWidget(QtWidgets.QLabel("After selecting shade:"), 1, 2)
+        tlay.addWidget(QtWidgets.QLabel(tr("After selecting shade:")), 1, 2)
         tlay.addWidget(self.spin_shade, 1, 3)
-        tlay.addWidget(QtWidgets.QLabel("Row delay:"), 2, 2)
+        tlay.addWidget(QtWidgets.QLabel(tr("Row delay:")), 2, 2)
         tlay.addWidget(self.spin_row, 2, 3)
 
         tlay.addWidget(self.chk_drag, 3, 0, 1, 2)
-        tlay.addWidget(QtWidgets.QLabel("Stroke step delay:"), 3, 2)
+        tlay.addWidget(QtWidgets.QLabel(tr("Stroke step delay:")), 3, 2)
         tlay.addWidget(self.spin_drag_step, 3, 3)
-        tlay.addWidget(QtWidgets.QLabel("After stroke delay:"), 4, 2)
+        tlay.addWidget(QtWidgets.QLabel(tr("After stroke delay:")), 4, 2)
         tlay.addWidget(self.spin_after_drag, 4, 3)
 
         tlay.addWidget(self.chk_verify, 4, 0, 1, 2)
-        tlay.addWidget(QtWidgets.QLabel("Verify tolerance:"), 5, 2)
+        tlay.addWidget(QtWidgets.QLabel(tr("Verify tolerance:")), 5, 2)
         tlay.addWidget(self.spin_verify_tol, 5, 3)
-        tlay.addWidget(QtWidgets.QLabel("Verify max passes:"), 6, 2)
+        tlay.addWidget(QtWidgets.QLabel(tr("Verify max passes:")), 6, 2)
         tlay.addWidget(self.spin_verify_passes, 6, 3)
 
         tlay.addWidget(self.chk_verify_streaming, 5, 0, 1, 2)
-        tlay.addWidget(QtWidgets.QLabel("Verify lag:"), 6, 0)
+        tlay.addWidget(QtWidgets.QLabel(tr("Verify lag:")), 6, 0)
         tlay.addWidget(self.spin_verify_lag, 6, 1)
 
         tlay.addWidget(self.chk_verify_auto_recover, 7, 2, 1, 2)
 
         tlay.addWidget(self.chk_status_overlay, 8, 0, 1, 2)
 
-        tab_timing_layout.addWidget(timing)
-
-        tab_timing_layout.addStretch(1)
+        settings_layout.addWidget(timing)
+        settings_layout.addStretch(1)
 
         # Paint (main tab)
-        paint_group = QtWidgets.QGroupBox("Paint")
+        paint_group = QtWidgets.QGroupBox(tr("Paint"))
         paint_layout = QtWidgets.QVBoxLayout(paint_group)
 
         rowm = QtWidgets.QHBoxLayout()
-        rowm.addWidget(QtWidgets.QLabel("Method:"))
+        rowm.addWidget(QtWidgets.QLabel(tr("Method:")))
         self.cbo_paint_mode = QtWidgets.QComboBox()
-        self.cbo_paint_mode.addItems(["Paint by Row", "Paint by Color"])
+        self.cbo_paint_mode.addItems([tr("Paint by Row"), tr("Paint by Color")])
         rowm.addWidget(self.cbo_paint_mode)
         rowm.addStretch(1)
         paint_layout.addLayout(rowm)
 
         row_bucket = QtWidgets.QHBoxLayout()
-        self.chk_bucket_fill = QtWidgets.QCheckBox("Bucket-fill most-used color first")
+        self.chk_bucket_fill = QtWidgets.QCheckBox(tr("Bucket-fill most-used color first"))
         self.spin_bucket_min = QtWidgets.QSpinBox()
         self.spin_bucket_min.setRange(0, 100000)
         self.spin_bucket_min.setSingleStep(10)
-        self.spin_bucket_min.setSuffix(" min cells")
+        self.spin_bucket_min.setSuffix(tr(" min cells"))
         row_bucket.addWidget(self.chk_bucket_fill)
         row_bucket.addStretch(1)
-        row_bucket.addWidget(QtWidgets.QLabel("Threshold:"))
+        row_bucket.addWidget(QtWidgets.QLabel(tr("Threshold:")))
         row_bucket.addWidget(self.spin_bucket_min)
         paint_layout.addLayout(row_bucket)
 
         row_bucket2 = QtWidgets.QHBoxLayout()
-        self.chk_bucket_regions = QtWidgets.QCheckBox("Bucket-fill large regions (outline first)")
+        self.chk_bucket_regions = QtWidgets.QCheckBox(tr("Bucket-fill large regions (outline first)"))
         self.spin_bucket_regions_min = QtWidgets.QSpinBox()
         self.spin_bucket_regions_min.setRange(0, 100000)
         self.spin_bucket_regions_min.setSingleStep(25)
-        self.spin_bucket_regions_min.setSuffix(" min cells")
+        self.spin_bucket_regions_min.setSuffix(tr(" min cells"))
         row_bucket2.addWidget(self.chk_bucket_regions)
         row_bucket2.addStretch(1)
-        row_bucket2.addWidget(QtWidgets.QLabel("Threshold:"))
+        row_bucket2.addWidget(QtWidgets.QLabel(tr("Threshold:")))
         row_bucket2.addWidget(self.spin_bucket_regions_min)
         paint_layout.addLayout(row_bucket2)
 
         rowp = QtWidgets.QHBoxLayout()
-        self.btn_paint = QtWidgets.QPushButton("Paint now")
-        self.btn_resume = QtWidgets.QPushButton("Resume")
+        self.btn_paint = QtWidgets.QPushButton(tr("Paint now"))
+        self.btn_resume = QtWidgets.QPushButton(tr("Resume"))
         self.btn_resume.setEnabled(False)
-        self.btn_erase = QtWidgets.QPushButton("Erase canvas")
-        self.btn_stop = QtWidgets.QPushButton("Stop")
+        self.btn_erase = QtWidgets.QPushButton(tr("Erase canvas"))
+        self.btn_stop = QtWidgets.QPushButton(tr("Stop"))
         self.btn_stop.setEnabled(False)
         rowp.addWidget(self.btn_paint)
         rowp.addWidget(self.btn_resume)
@@ -498,7 +662,17 @@ class MainWindow(QtWidgets.QMainWindow):
 
         # Wiring
         self.btn_load.clicked.connect(self._on_load)
+        self.btn_open_gallery.clicked.connect(self._on_open_gallery)
+        self.btn_refresh_gallery.clicked.connect(self._refresh_gallery)
+        self.lst_gallery.itemSelectionChanged.connect(self._on_gallery_image_selected)
+        self.spin_brightness.valueChanged.connect(self._on_image_adjustments_changed)
+        self.spin_contrast.valueChanged.connect(self._on_image_adjustments_changed)
+        self.spin_saturation.valueChanged.connect(self._on_image_adjustments_changed)
+        self.spin_sharpness.valueChanged.connect(self._on_image_adjustments_changed)
+        self.btn_reset_image_effects.clicked.connect(self._on_reset_image_adjustments)
+        self.cbo_language.currentIndexChanged.connect(self._on_language_changed)
         self.btn_select_canvas.clicked.connect(self._on_select_canvas)
+        self.btn_detect_canvas.clicked.connect(self._on_detect_canvas)
         self.btn_set_shades_button.clicked.connect(lambda: self._capture_global_button("shades"))
         self.btn_set_back_button.clicked.connect(lambda: self._capture_global_button("back"))
         self.btn_show_main_overlay.clicked.connect(self._on_toggle_main_color_overlay)
@@ -549,6 +723,26 @@ class MainWindow(QtWidgets.QMainWindow):
         self._save_cfg()
         if not self._cfg.status_overlay_enabled:
             self._hide_status_overlay()
+
+    def _on_language_changed(self, _index: int) -> None:
+        """Save the language choice; widgets are rebuilt on the next launch."""
+        language = self.cbo_language.currentData()
+        if language not in {"es", "en"} or language == self._cfg.ui_language:
+            return
+        self._cfg.ui_language = str(language)
+        self._save_cfg()
+        if language == "es":
+            QtWidgets.QMessageBox.information(
+                self,
+                "Idioma guardado",
+                "El idioma se aplicará al reiniciar la aplicación. Tus colores y ajustes de pintado no cambiarán.",
+            )
+        else:
+            QtWidgets.QMessageBox.information(
+                self,
+                "Language saved",
+                "The language will apply when you restart the app. Your colors and painting settings will not change.",
+            )
 
     def _on_toggle_main_color_overlay(self) -> None:
         # Toggle if already visible.
@@ -630,9 +824,9 @@ class MainWindow(QtWidgets.QMainWindow):
         try:
             pm = (getattr(self._cfg, "paint_mode", "row") or "row").strip().lower()
             if pm == "color":
-                self.cbo_paint_mode.setCurrentText("Paint by Color")
+                self.cbo_paint_mode.setCurrentText(self._tr("Paint by Color"))
             else:
-                self.cbo_paint_mode.setCurrentText("Paint by Row")
+                self.cbo_paint_mode.setCurrentText(self._tr("Paint by Row"))
         finally:
             self.cbo_paint_mode.blockSignals(False)
 
@@ -767,10 +961,13 @@ class MainWindow(QtWidgets.QMainWindow):
             part_txt = f" — {self.cbo_part.currentText()}"
 
         if self._canvas_rect is None:
-            self.lbl_canvas.setText(f"Canvas{part_txt}: not selected")
+            prefix = "Lienzo" if self._cfg.ui_language == "es" else "Canvas"
+            missing = "no seleccionado" if self._cfg.ui_language == "es" else "not selected"
+            self.lbl_canvas.setText(f"{prefix}{part_txt}: {missing}")
         else:
             x, y, w, h = self._canvas_rect
-            self.lbl_canvas.setText(f"Canvas{part_txt}: x={x}, y={y}, w={w}, h={h}")
+            prefix = "Lienzo" if self._cfg.ui_language == "es" else "Canvas"
+            self.lbl_canvas.setText(f"{prefix}{part_txt}: x={x}, y={y}, w={w}, h={h}")
 
         sp = self._cfg.shades_panel_button_pos
         bp = self._cfg.back_button_pos
@@ -784,9 +981,14 @@ class MainWindow(QtWidgets.QMainWindow):
         bk_txt = f"{bk}" if bk is not None else "(not set)"
         er_txt = f"{er}" if er is not None else "(not set)"
         eu_txt = f"{eu}" if eu is not None else "(not set)"
-        self.lbl_global_buttons.setText(
-            f"Palette buttons — Shades panel: {sp_txt} | Back: {bp_txt} | Paint tool: {pp_txt} | Bucket: {bk_txt} | Eraser: {er_txt} | Eraser +: {eu_txt}"
-        )
+        if self._cfg.ui_language == "es":
+            self.lbl_global_buttons.setText(
+                f"Botones de paleta — Panel de tonos: {sp_txt} | Volver: {bp_txt} | Pintar: {pp_txt} | Cubeta: {bk_txt} | Borrador: {er_txt} | Borrador +: {eu_txt}"
+            )
+        else:
+            self.lbl_global_buttons.setText(
+                f"Palette buttons — Shades panel: {sp_txt} | Back: {bp_txt} | Paint tool: {pp_txt} | Bucket: {bk_txt} | Eraser: {er_txt} | Eraser +: {eu_txt}"
+            )
 
     def _save_cfg(self):
         save_config(self._config_path, self._cfg)
@@ -891,9 +1093,10 @@ class MainWindow(QtWidgets.QMainWindow):
             if p.exists():
                 try:
                     w, h = self._selected_preset_wh()
-                    grid = load_and_resize_to_grid(str(p), w=w, h=h)
+                    grid = load_and_resize_to_grid(str(p), w=w, h=h, **self._image_adjustments())
                     self._loaded = LoadedImage(path=str(p), grid=grid)
                     self.lbl_image.setText(f"Loaded: {p} ({w}x{h})")
+                    self._update_image_preview(str(p))
                 except Exception:
                     # If the image can't be loaded anymore, just ignore it.
                     self._loaded = None
@@ -905,6 +1108,117 @@ class MainWindow(QtWidgets.QMainWindow):
 
         self._refresh_config_view()
 
+    def _image_adjustments(self) -> dict[str, int]:
+        return {
+            "brightness": int(self.spin_brightness.value()),
+            "contrast": int(self.spin_contrast.value()),
+            "saturation": int(self.spin_saturation.value()),
+            "sharpness": int(self.spin_sharpness.value()),
+        }
+
+    def _update_effect_value_labels(self) -> None:
+        for slider, label in (
+            (self.spin_brightness, self.lbl_brightness_value),
+            (self.spin_contrast, self.lbl_contrast_value),
+            (self.spin_saturation, self.lbl_saturation_value),
+            (self.spin_sharpness, self.lbl_sharpness_value),
+        ):
+            label.setText(f"{slider.value()}%")
+
+    def _update_image_preview(self, path: str) -> None:
+        try:
+            image = load_prepared_image(path, **self._image_adjustments())
+            # Match the compact preview panel and preserve the full image.
+            image.thumbnail((310, 220), Image.Resampling.LANCZOS)
+            raw = image.tobytes("raw", "RGB")
+            qimg = QtGui.QImage(raw, image.width, image.height, image.width * 3, QtGui.QImage.Format.Format_RGB888).copy()
+            pixmap = QtGui.QPixmap.fromImage(qimg)
+            self.lbl_image_preview.setPixmap(pixmap)
+            self.lbl_image_preview.setToolTip(Path(path).name)
+        except Exception as exc:
+            self.lbl_image_preview.setPixmap(QtGui.QPixmap())
+            self.lbl_image_preview.setText(f"Preview unavailable:\n{exc}")
+
+    def _refresh_gallery(self) -> None:
+        folder_text = self._cfg.gallery_folder
+        folder = Path(folder_text) if folder_text else None
+        self.lst_gallery.blockSignals(True)
+        self.lst_gallery.clear()
+        if folder is None or not folder.is_dir():
+            self.lbl_gallery_folder.setText(self._tr("No folder selected"))
+            self.lst_gallery.blockSignals(False)
+            return
+        self.lbl_gallery_folder.setText(str(folder))
+        extensions = {".png", ".jpg", ".jpeg", ".bmp", ".webp"}
+        for item_path in sorted((p for p in folder.iterdir() if p.is_file() and p.suffix.lower() in extensions), key=lambda p: p.name.lower()):
+            item = QtWidgets.QListWidgetItem(item_path.name)
+            item.setData(QtCore.Qt.ItemDataRole.UserRole, str(item_path))
+            self.lst_gallery.addItem(item)
+            if self._loaded is not None and Path(self._loaded.path) == item_path:
+                item.setSelected(True)
+        self.lst_gallery.blockSignals(False)
+
+    def _on_open_gallery(self) -> None:
+        initial = self._cfg.gallery_folder or str(Path.home())
+        folder = QtWidgets.QFileDialog.getExistingDirectory(self, "Select image folder", initial)
+        if not folder:
+            return
+        self._cfg.gallery_folder = folder
+        self._save_cfg()
+        self._refresh_gallery()
+
+    def _on_gallery_image_selected(self) -> None:
+        item = self.lst_gallery.currentItem()
+        if item is None:
+            return
+        path = item.data(QtCore.Qt.ItemDataRole.UserRole)
+        if path:
+            self._load_image_file(str(path))
+
+    def _on_image_adjustments_changed(self, _value: int) -> None:
+        self._cfg.image_brightness = self.spin_brightness.value()
+        self._cfg.image_contrast = self.spin_contrast.value()
+        self._cfg.image_saturation = self.spin_saturation.value()
+        self._cfg.image_sharpness = self.spin_sharpness.value()
+        self._update_effect_value_labels()
+        self._save_cfg()
+        if self._loaded is not None:
+            self._load_image_file(self._loaded.path, persist=False)
+
+    def _on_reset_image_adjustments(self) -> None:
+        for slider in (self.spin_brightness, self.spin_contrast, self.spin_saturation, self.spin_sharpness):
+            slider.setValue(100)
+
+    def _load_image_file(self, path: str, persist: bool = True) -> None:
+        w, h = self._selected_preset_wh()
+        try:
+            grid = load_and_resize_to_grid(path, w=w, h=h, **self._image_adjustments())
+        except Exception as exc:
+            QtWidgets.QMessageBox.critical(self, "Import failed", str(exc))
+            return
+        self._loaded = LoadedImage(path=path, grid=grid)
+        self.lbl_image.setText(f"Loaded: {path} ({w}x{h})")
+        self._update_image_preview(path)
+        if not persist:
+            return
+        sel_key = self._current_selection_key()
+        self._cfg.last_image_path_by_key[sel_key] = path
+        self._cfg.last_image_path = path
+        self._cfg.canvas_preset = self.cbo_preset.currentText()
+        if self.cbo_preset.currentText() == ONE_TO_ONE_PRESET_NAME:
+            self._cfg.one_to_one_precision = self.cbo_precision.currentText() or self._cfg.one_to_one_precision
+        if self.cbo_preset.currentText() == SIXTEEN_NINE_PRESET_NAME:
+            self._cfg.sixteen_nine_precision = self.cbo_precision.currentText() or self._cfg.sixteen_nine_precision
+        if self.cbo_preset.currentText() == NINE_SIXTEEN_PRESET_NAME:
+            self._cfg.nine_sixteen_precision = self.cbo_precision.currentText() or self._cfg.nine_sixteen_precision
+        if self.cbo_preset.currentText() == FOUR_THREE_PRESET_NAME:
+            self._cfg.four_three_precision = self.cbo_precision.currentText() or self._cfg.four_three_precision
+        if self.cbo_preset.currentText() == THREE_FOUR_PRESET_NAME:
+            self._cfg.three_four_precision = self.cbo_precision.currentText() or self._cfg.three_four_precision
+        if self.cbo_preset.currentText() == TSHIRT_PRESET_NAME:
+            self._cfg.tshirt_part = self.cbo_part.currentText() or self._cfg.tshirt_part
+        self._save_cfg()
+
     def _on_load(self):
         w, h = self._selected_preset_wh()
         path, _ = QtWidgets.QFileDialog.getOpenFileName(
@@ -915,40 +1229,7 @@ class MainWindow(QtWidgets.QMainWindow):
         )
         if not path:
             return
-        try:
-            grid = load_and_resize_to_grid(path, w=w, h=h)
-        except Exception as e:
-            QtWidgets.QMessageBox.critical(self, "Import failed", str(e))
-            return
-
-        self._loaded = LoadedImage(path=path, grid=grid)
-        self.lbl_image.setText(f"Loaded: {path} ({w}x{h})")
-
-        sel_key = self._current_selection_key()
-        self._cfg.last_image_path_by_key[sel_key] = path
-        self._cfg.last_image_path = path
-        self._cfg.canvas_preset = self.cbo_preset.currentText()
-        if self.cbo_preset.currentText() == ONE_TO_ONE_PRESET_NAME:
-            self._cfg.one_to_one_precision = self.cbo_precision.currentText() or self._cfg.one_to_one_precision
-        if self.cbo_preset.currentText() == SIXTEEN_NINE_PRESET_NAME:
-            self._cfg.sixteen_nine_precision = self.cbo_precision.currentText() or getattr(
-                self._cfg, "sixteen_nine_precision", "Small"
-            )
-        if self.cbo_preset.currentText() == NINE_SIXTEEN_PRESET_NAME:
-            self._cfg.nine_sixteen_precision = self.cbo_precision.currentText() or getattr(
-                self._cfg, "nine_sixteen_precision", "Small"
-            )
-        if self.cbo_preset.currentText() == FOUR_THREE_PRESET_NAME:
-            self._cfg.four_three_precision = self.cbo_precision.currentText() or getattr(
-                self._cfg, "four_three_precision", "Small"
-            )
-        if self.cbo_preset.currentText() == THREE_FOUR_PRESET_NAME:
-            self._cfg.three_four_precision = self.cbo_precision.currentText() or getattr(
-                self._cfg, "three_four_precision", "Small"
-            )
-        if self.cbo_preset.currentText() == TSHIRT_PRESET_NAME:
-            self._cfg.tshirt_part = self.cbo_part.currentText() or self._cfg.tshirt_part
-        self._save_cfg()
+        self._load_image_file(path)
 
     def _on_select_canvas(self):
         if self._loaded is None:
@@ -968,6 +1249,40 @@ class MainWindow(QtWidgets.QMainWindow):
         self._overlay.rectSelected.connect(self._on_canvas_rect_selected)
         self._overlay.cancelled.connect(lambda: None)
         self._overlay.start()
+
+    def _on_detect_canvas(self):
+        """Find the blank in-game canvas and save its rectangle automatically."""
+        self.btn_detect_canvas.setEnabled(False)
+        self.statusBar().showMessage("Detecting the visible canvas…")
+        # The painter window itself contains light UI panels, so hide it before
+        # taking the screen capture.  This exposes the game exactly as it will
+        # be painted and avoids detecting our own controls.
+        self.hide()
+        QtWidgets.QApplication.processEvents()
+        QtCore.QThread.msleep(180)
+        try:
+            result = detect_canvas(self._selected_preset_wh())
+        except Exception as exc:
+            QtWidgets.QMessageBox.warning(self, "Canvas detection failed", str(exc))
+            return
+        finally:
+            self.showNormal()
+            self.raise_()
+            self.activateWindow()
+            self.btn_detect_canvas.setEnabled(True)
+
+        if result is None:
+            QtWidgets.QMessageBox.information(
+                self,
+                "Canvas not found",
+                "I couldn't find a clear blank canvas. Make sure the Heartopia drawing screen is visible "
+                "and unobstructed, then try again or use Select canvas area…",
+            )
+            self.statusBar().showMessage("Canvas not found", 4000)
+            return
+
+        x, y, w, h = result.rect
+        self._on_canvas_rect_selected(RectResult(x=x, y=y, w=w, h=h))
 
     def _on_canvas_rect_selected(self, r: RectResult):
         # Use selection as canvas rect (we'll refine snapping later)

@@ -28,6 +28,15 @@ class MainColor:
 
 @dataclass
 class AppConfig:
+    # Interface language. Kept separate from painting settings so changing the
+    # language never affects saved colors, canvas rectangles, or timings.
+    ui_language: str = "es"
+    gallery_folder: Optional[str] = None
+    image_brightness: int = 100
+    image_contrast: int = 100
+    image_saturation: int = 100
+    image_sharpness: int = 100
+
     # Store the UI preset key (e.g. "1:1" or "T-Shirt") so it can be restored on startup.
     canvas_preset: str = "1:1"
 
@@ -158,6 +167,16 @@ class AppConfig:
             return out
 
         cfg = AppConfig()
+        language = str(data.get("ui_language", cfg.ui_language)).lower()
+        cfg.ui_language = language if language in {"es", "en"} else "es"
+        gallery_folder = data.get("gallery_folder")
+        cfg.gallery_folder = str(gallery_folder) if gallery_folder else None
+        for field_name in ("image_brightness", "image_contrast", "image_saturation", "image_sharpness"):
+            try:
+                value = int(data.get(field_name, getattr(cfg, field_name)))
+                setattr(cfg, field_name, max(0, min(200, value)))
+            except Exception:
+                pass
         preset_raw = data.get("canvas_preset", "1:1")
         preset_raw = str(preset_raw)
 

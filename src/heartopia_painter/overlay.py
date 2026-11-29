@@ -488,8 +488,9 @@ class StatusOverlay(QtWidgets.QWidget):
 
         self._update_timer: Optional[QtCore.QTimer] = None
 
-        # Default size; includes a small replica canvas.
-        self.resize(360, 300)
+        # Compact top-edge panel: miniature on the left, readable status on
+        # the right. This stays clear of the central drawing canvas.
+        self.resize(470, 170)
 
         self.hide()
 
@@ -586,12 +587,10 @@ class StatusOverlay(QtWidgets.QWidget):
         margin = 16
         ar = self._anchor_rect
 
-        # Bottom-left of the game window.
+        # Top-left of the game window. The drawing canvas sits lower/central
+        # in Heartopia, so this avoids covering it while painting.
         x = ar.left() + margin
-        y = ar.bottom() - self.height() - margin
-
-        # Clamp vertically so we never go above the window.
-        y = max(ar.top() + margin, y)
+        y = ar.top() + margin
 
         self.move(int(round(x)), int(round(y)))
 
@@ -630,21 +629,37 @@ class StatusOverlay(QtWidgets.QWidget):
         painter.setBrush(QtGui.QColor(0, 0, 0, 185))
         painter.drawRoundedRect(panel, 10, 10)
 
-        # Layout: text above, replica canvas bottom-left (out of the way)
-        left = panel.adjusted(14, 10, -14, -10)
-        canvas_box = QtCore.QRect(panel.left() + 14, panel.bottom() - 248, 234, 234)
-        text_h = max(40, canvas_box.top() - left.top() - 10)
-        text_box = QtCore.QRect(left.left(), left.top(), left.width(), text_h)
+        border_pen = QtGui.QPen(QtGui.QColor(100, 190, 255, 160))
+        border_pen.setWidth(1)
+        painter.setPen(border_pen)
+        painter.setBrush(QtCore.Qt.BrushStyle.NoBrush)
+        painter.drawRoundedRect(panel.adjusted(0, 0, -1, -1), 10, 10)
+
+        # Layout: compact canvas replica left, text/progress right.
+        canvas_box = QtCore.QRect(panel.left() + 12, panel.top() + 14, 142, 142)
+        text_box = QtCore.QRect(canvas_box.right() + 14, panel.top() + 15, panel.right() - canvas_box.right() - 26, 92)
 
         painter.setPen(QtGui.QColor(255, 255, 255, 240))
-        painted_txt = ""
+        progress_txt = ""
+        progress_fraction = 0.0
         if self._grid_w > 0 and self._grid_h > 0:
-            painted_txt = f"\nPainted: {self._painted_count}/{self._grid_w * self._grid_h}"
-        painter.drawText(
-            text_box,
-            QtCore.Qt.AlignmentFlag.AlignLeft | QtCore.Qt.AlignmentFlag.AlignTop,
-            f"{self._title}\n{self._status}{painted_txt}",
-        )
+            total = self._grid_w * self._grid_h
+            progress_fraction = min(1.0, self._painted_count / max(1, total))
+            progress_txt = f"Progress: {self._painted_count}/{total} ({progress_fraction * 100:.0f}%)"
+
+        metrics = painter.fontMetrics()
+        status = metrics.elidedText(self._status, QtCore.Qt.TextElideMode.ElideRight, text_box.width())
+        painter.drawText(text_box.left(), text_box.top(), text_box.width(), 20, QtCore.Qt.AlignmentFlag.AlignLeft, self._title)
+        painter.drawText(text_box.left(), text_box.top() + 27, text_box.width(), 20, QtCore.Qt.AlignmentFlag.AlignLeft, status)
+        painter.drawText(text_box.left(), text_box.top() + 54, text_box.width(), 20, QtCore.Qt.AlignmentFlag.AlignLeft, progress_txt)
+
+        bar = QtCore.QRect(text_box.left(), panel.bottom() - 30, text_box.width(), 10)
+        painter.setPen(QtCore.Qt.PenStyle.NoPen)
+        painter.setBrush(QtGui.QColor(70, 70, 70, 230))
+        painter.drawRoundedRect(bar, 5, 5)
+        if progress_fraction > 0:
+            painter.setBrush(QtGui.QColor(70, 185, 255, 235))
+            painter.drawRoundedRect(QtCore.QRect(bar.left(), bar.top(), max(2, round(bar.width() * progress_fraction)), bar.height()), 5, 5)
 
         # Replica canvas
         painter.setPen(QtCore.Qt.PenStyle.NoPen)
@@ -652,10 +667,16 @@ class StatusOverlay(QtWidgets.QWidget):
         painter.drawRoundedRect(canvas_box, 8, 8)
 
         if self._base_img is not None and self._painted_img is not None and self._grid_w > 0 and self._grid_h > 0:
-            inner = canvas_box.adjusted(8, 8, -8, -8)
-            # Keep square aspect
-            size = min(inner.width(), inner.height())
-            inner = QtCore.QRect(inner.left(), inner.top(), size, size)
+            available = canvas_box.adjusted(8, 8, -8, -8)
+            scale = min(available.width() / self._grid_w, available.height() / self._grid_h)
+            draw_w = max(1, round(self._grid_w * scale))
+            draw_h = max(1, round(self._grid_h * scale))
+            inner = QtCore.QRect(
+                available.center().x() - draw_w // 2,
+                available.center().y() - draw_h // 2,
+                draw_w,
+                draw_h,
+            )
 
             base_scaled = self._base_img.scaled(inner.size(), QtCore.Qt.AspectRatioMode.IgnoreAspectRatio, QtCore.Qt.TransformationMode.FastTransformation)
             painted_scaled = self._painted_img.scaled(inner.size(), QtCore.Qt.AspectRatioMode.IgnoreAspectRatio, QtCore.Qt.TransformationMode.FastTransformation)
